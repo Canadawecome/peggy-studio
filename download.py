@@ -1,0 +1,142 @@
+"""Save a public Spotify video podcast as an MP4."""
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import requests
+
+
+HEADERS = {"Origin": "https://open.spotify.com", "Referer": "https://open.spotify.com/"}
+LOCAL = threading.local()
+
+
+def fetch(url):
+    if not hasattr(LOCAL, "session"):
+        LOCAL.session = requests.Session()
+    for attempt in range(4):
+        try:
+            response = LOCAL.session.get(url, headers=HEADERS, timeout=(8, 25))
+            response.raise_for_status()
+            return response.content
+        except requests.RequestException as exc:
+            status = exc.response.status_code if exc.response is not None else 0
+            if attempt == 3 or (400 <= status < 500 and status != 429):
+                raise ValueError(f"Request failed at {urlsplit(url).hostname} ({status or 'network error'})") from None
+            time.sleep(2 ** attempt)
+
+
+def episode_info(url):
+    match = re.fullmatch(
+        r"https://open\.spotify\.com/(?:intl-[\w-]+/|embed/)?episode/([A-Za-z0-9]{22})(?:/video)?/?(?:[?#].*)?",
+        url.strip(),
+    )
+    if not match:
+        raise ValueError("Expected an open.spotify.com episode link")
+    episode = match[1]
+    page = fetch(f"https://open.spotify.com/embed/episode/{episode}/video").decode()
+    state = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+    if not state:
+        raise ValueError("No embed data found")
+    data = json.loads(state[1])["props"]["pageProps"]["state"]["data"]
+    videos = (data.get("defaultAudioFileObject") or {}).get("video") or []
+    video = next((v for v in videos if v.get("requiresDRM") is False), None)
+    if not video:
+        raise ValueError("No public unencrypted video available")
+    manifest = json.loads(fetch(
+        "https://spclient.wg.spotify.com/manifests/v9/unauth/json/sources/"
+        + video["manifestId"] + "/options/supports_drm"
+    ))
+    content, = manifest["contents"]
+    if content.get("encryption_infos") or content["start_time_millis"] != 0:
+        raise ValueError("Encrypted or offset streams are unsupported")
+    return episode, data["entity"]["title"], manifest, content
+
+
+def download(manifest, content, folder, workers):
+    profiles = content["profiles"]
+    video = [p for p in profiles if p.get("video_codec", "").startswith("avc1")]
+    audio = [p for p in profiles if p.get("audio_codec", "").startswith("mp4a")]
+    if not video or not audio:
+        raise ValueError("Missing H.264 or AAC stream")
+    best = max(video, key=lambda p: (p["video_height"], p["video_bitrate"]))
+    tracks = [best, max(audio, key=lambda p: p["audio_bitrate"])]
+    print(f"Selected {best['video_height']}p", flush=True)
+    times = [-1, *range(0, (content["end_time_millis"] + 999) // 1000, content["segment_length"])]
+
+    def part(job):
+        index, ts = job
+        profile = tracks[index]
+        template = manifest["initialization_template" if ts == -1 else "segment_template"]
+        path = (template.replace("{{profile_id}}", str(profile["id"]))
+                .replace("{{segment_timestamp}}", str(ts))
+                .replace("{{file_type}}", profile["file_type"]))
+        for base in manifest["base_urls"]:
+            try:
+                blob = fetch(base + path)
+            except ValueError:
+                continue
+            if (b"ftyp" if ts == -1 else b"moof") in blob[:512]:
+                (folder / f"{index}_{ts}.part").write_bytes(blob)
+                return
+        raise ValueError(f"Failed to fetch track {index} at {ts}s")
+
+    jobs = [(i, ts) for ts in times for i in range(2)]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        # Bound outstanding requests so a failed download stops promptly.
+        for start in range(0, len(jobs), 128):
+            batch = jobs[start:start + 128]
+            list(pool.map(part, batch))
+            print(f"{start + len(batch)}/{len(jobs)}", flush=True)
+    for i in range(2):
+        with (folder / f"{i}.mp4").open("wb") as stream:
+            for ts in times:
+                chunk = folder / f"{i}_{ts}.part"
+                stream.write(chunk.read_bytes())
+                chunk.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url")
+    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("-j", "--workers", type=int, default=8)
+    args = parser.parse_args()
+    if not shutil.which("ffmpeg"):
+        parser.error("Install FFmpeg and add it to PATH")
+    if not 1 <= args.workers <= 16:
+        parser.error("Choose 1 to 16 workers")
+    episode, title, manifest, content = episode_info(args.url)
+    print(title, flush=True)
+    target = args.output or Path(f"{episode}.mp4")
+    if target.suffix.lower() != ".mp4" or target.exists():
+        parser.error("Choose a new .mp4 output path")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        folder = Path(tmp)
+        download(manifest, content, folder, args.workers)
+        result = folder / "result.mp4"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", folder / "0.mp4",
+            "-i", folder / "1.mp4", "-map", "0:v:0", "-map", "1:a:0",
+            "-c", "copy", "-movflags", "+faststart", "-metadata", f"title={title}",
+            "-metadata", f"comment=https://open.spotify.com/episode/{episode}", result,
+        ], check=True)
+        if target.exists():
+            raise FileExistsError(target)
+        result.rename(target)
+    print(target.resolve())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"Download failed: {error}") from None

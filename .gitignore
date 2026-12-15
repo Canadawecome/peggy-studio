@@ -1,0 +1,7 @@
+*.mp4
+*.part
+*.log
+__pycache__/
+.venv/
+.env
+cookies*.txt
