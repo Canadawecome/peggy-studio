@@ -36,3 +36,19 @@ This unofficial tool uses the public Spotify embed player. Its data format
 can change. Only single-part, unencrypted video episodes with compatible
 streams are supported. No login, cookies, DRM removal or region switching.
 Use only for content you have permission to download.
+
+## Subtitles / Phụ đề
+
+By default, the downloader also saves available Spotify captions as UTF-8 SRT.
+A single track uses the video basename, e.g. `episode.srt`. Multiple tracks
+use language suffixes such as `episode.en-us.srt`. Existing files are kept.
+A missing subtitle track does not prevent the video download.
+
+```sh
+python download.py "https://open.spotify.com/episode/5oZgmAwoPSSsKyChhE6lGP" -o episode.mp4 --subs-only
+```
+
+Mặc định, script tải cả video và phụ đề có sẵn trên Spotify. Để chỉ tải
+phụ đề, dùng `--subs-only` và truyền đường dẫn video vào `-o` như ví dụ trên.
+Dùng `--no-subs` để chỉ tải video. Công cụ giữ ngôn ngữ gốc, không tự dịch.
+Nếu không có phụ đề, chế độ `--subs-only` trả về mã lỗi 1.

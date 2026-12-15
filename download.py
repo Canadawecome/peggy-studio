@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -103,11 +104,55 @@ def download(manifest, content, folder, workers):
                 chunk.unlink()
 
 
+def save_subtitles(manifest, target):
+    languages = manifest.get("subtitle_language_codes") or []
+    if not languages:
+        print("No subtitles listed by Spotify.", file=sys.stderr)
+        return False
+    complete = True
+    for lang in languages:
+        if not isinstance(lang, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", lang):
+            complete = False
+            continue
+        suffix = ".srt" if len(languages) == 1 else f".{lang}.srt"
+        output = target.with_suffix(suffix)
+        if output.exists():
+            print(f"Keeping existing file: {output}")
+            continue
+        try:
+            path = manifest["subtitle_template"].replace("{{language_code}}", lang)
+            for base in manifest["subtitle_base_urls"]:
+                try:
+                    data = fetch(base + path)
+                except ValueError:
+                    continue
+                if data.decode("utf-8-sig", errors="replace").lstrip().startswith("WEBVTT"):
+                    break
+            else:
+                raise ValueError("No readable WebVTT track")
+            result = subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error", "-f", "webvtt", "-i", "pipe:0",
+                "-map", "0:s:0", "-f", "srt", "pipe:1",
+            ], input=data, stdout=subprocess.PIPE, check=True)
+            if b" --> " not in result.stdout:
+                raise ValueError("Empty subtitles")
+            with output.open("xb") as stream:
+                stream.write(result.stdout)
+            print(f"Subtitles ({lang}): {output}")
+        except (OSError, KeyError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+            print(f"Subtitle error ({lang}): {error}", file=sys.stderr)
+            complete = False
+    return complete
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("-j", "--workers", type=int, default=8)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--subs-only", action="store_true", help="Save subtitles without downloading video")
+    mode.add_argument("--no-subs", action="store_true", help="Skip subtitles")
     args = parser.parse_args()
     if not shutil.which("ffmpeg"):
         parser.error("Install FFmpeg and add it to PATH")
@@ -116,9 +161,13 @@ def main():
     episode, title, manifest, content = episode_info(args.url)
     print(title, flush=True)
     target = args.output or Path(f"{episode}.mp4")
-    if target.suffix.lower() != ".mp4" or target.exists():
+    if target.suffix.lower() != ".mp4" or (target.exists() and not args.subs_only):
         parser.error("Choose a new .mp4 output path")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if args.subs_only:
+        if not save_subtitles(manifest, target):
+            raise SystemExit(1)
+        return
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         folder = Path(tmp)
         download(manifest, content, folder, args.workers)
@@ -133,6 +182,8 @@ def main():
             raise FileExistsError(target)
         result.rename(target)
     print(target.resolve())
+    if not args.no_subs:
+        save_subtitles(manifest, target)
 
 
 if __name__ == "__main__":
