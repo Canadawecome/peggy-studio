@@ -6,3 +6,6 @@ __pycache__/
 .env
 cookies*.txt
 *.srt
+*.xlsx
+episodes.json
+episodes.tmp
