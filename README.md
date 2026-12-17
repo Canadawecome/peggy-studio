@@ -53,6 +53,61 @@ phụ đề, dùng `--subs-only` và truyền đường dẫn video vào `-o` nh
 Dùng `--no-subs` để chỉ tải video. Công cụ giữ ngôn ngữ gốc, không tự dịch.
 Nếu không có phụ đề, chế độ `--subs-only` trả về mã lỗi 1.
 
+## Zyphx · phụ đề động
+
+Để thử nhanh trên một video đã có sẵn, đặt `episode.mp4` và `episode.srt`
+cùng thư mục với công cụ. Dùng Python 3.10 trở lên và FFmpeg trên PATH.
+Cài thêm thư viện dựng chữ một lần, rồi xuất thử 10 giây.
+
+```sh
+python -m pip install -r requirements-subs.txt
+python style_subs.py episode.mp4 --duration 10 --sub-style zyphx-gold -o preview.mp4
+```
+
+| `--sub-style` | Hiệu ứng | Tệp xuất mặc định |
+| --- | --- | --- |
+| `zyphx` | Lời thoại trắng đậm, hai lớp bóng và quầng sáng nhẹ | `episode.zyphx.mp4` |
+| `zyphx-gold` | In hoa, từ cuối cụm chuyển từ trắng sang vàng kèm tia sáng | `episode.zyphx-gold.mp4` |
+| `zyphx-title` | Chữ lớn ở gần giữa khung hình | `episode.zyphx-title.mp4` |
+
+**Tải và dựng trong một lệnh** sau khi cài cả `requirements.txt` và
+`requirements-subs.txt`. Thay đường dẫn hoặc mã tập bằng lựa chọn của bạn.
+
+```sh
+python download.py "https://open.spotify.com/episode/5oZgmAwoPSSsKyChhE6lGP" -o episode.mp4 --sub-style zyphx
+python scan.py --download 5oZgmAwoPSSsKyChhE6lGP --sub-style zyphx-gold
+```
+
+Lệnh quét cần mã tập có trong `episodes.json`. Khi có nhiều ngôn ngữ, công
+cụ ưu tiên `en`, rồi `en-US`, rồi đến bản SRT có nội dung tiếp theo trong
+danh sách Spotify. Để chỉ dùng một ngôn ngữ, thêm `--sub-lang vi` hoặc mã
+có sẵn của tập. Khi thiếu phụ đề, công cụ báo lỗi và giữ video vừa tải.
+Không kết hợp `--sub-style` với `--subs-only` hay `--no-subs`.
+
+**Dựng lại từ SRT** bằng `style_subs.py` để đổi kiểu mà không tải lại phim.
+Truyền `--srt` nếu tên phụ đề khác tên video. `--start` và `--duration`
+tính bằng giây trên video gốc. Bỏ hai tùy chọn này để dựng trọn tập.
+
+```sh
+python style_subs.py episode.mp4 --srt episode.en-us.srt --start 60 --duration 12 --sub-style zyphx-gold --sub-y 0.72 -o sample.mp4
+```
+
+- `--sub-y` đặt tâm chữ tính từ mép trên theo tỉ lệ 0.05–0.95.
+  `--sub-font "path/to/font.ttf"` chọn phông TTF hoặc OTF bạn có quyền dùng.
+  Mặc định chương trình chọn phông đậm trên máy. Với Linux có thể cài DejaVu Sans.
+- `zyphx_titles.py` tách riêng bộ dựng chữ của Zyphx Studio V4. Từng từ hiện
+  dần tại vị trí đã tính sẵn. Khi SRT chỉ có mốc theo câu, chương trình ước
+  lượng thời điểm của từng cụm ngắn theo độ dài và dấu câu. Để canh chính
+  xác, hãy cung cấp một mốc SRT riêng cho từng cụm. Không tự dịch hoặc tạo
+  lời thoại khi thiếu SRT.
+- Bản có chữ là MP4 H.264 mới, cần thời gian mã hóa và dung lượng trống.
+  Dùng video SDR có kích thước chẵn. Khi dựng trọn tập, âm thanh AAC được
+  sao chép nguyên luồng. Bản xem thử cắt theo thời gian sẽ mã hóa lại âm thanh.
+  Các tệp đầu vào được giữ nguyên. Không cần After Effects hay Topaz.
+- Không truyền `--sub-style` vào lệnh tải thì cách lưu MP4 và SRT vẫn như cũ.
+  Kiểm thử ngoại tuyến sau khi cài đủ thư viện bằng
+  `python -m unittest discover -s tests -v`.
+
 ## Quét podcast và đối chiếu YouTube
 
 Cài các thư viện bằng `python -m pip install -U -r requirements.txt`. Chạy

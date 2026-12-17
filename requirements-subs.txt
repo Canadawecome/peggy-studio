@@ -1,0 +1,6 @@
+# Only needed for burning in Zyphx captions. Requires Python 3.10+.
+av>=16,<20
+numpy>=1.24,<3
+Pillow>=10,<13
+opencv-python-headless>=4.9,<6
+fonttools>=4.40,<5

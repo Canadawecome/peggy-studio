@@ -104,18 +104,38 @@ def download(manifest, content, folder, workers):
                 chunk.unlink()
 
 
-def save_subtitles(manifest, target):
+def subtitle_tracks(manifest, target):
+    """Use the same manifest order and filenames for saving and rendering."""
     languages = manifest.get("subtitle_language_codes") or []
-    if not languages:
+    if not isinstance(languages, list):
+        return []
+    return [
+        (lang, target.with_suffix(".srt" if len(languages) == 1 else f".{lang}.srt"))
+        for lang in languages if isinstance(lang, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", lang)
+    ]
+
+
+def select_subtitle(manifest, target, language=None):
+    tracks = subtitle_tracks(manifest, target)
+    if language is not None:
+        tracks = [(lang, path) for lang, path in tracks if lang.casefold() == language.casefold()]
+    else:
+        tracks.sort(key=lambda item: {"en": 0, "en-us": 1}.get(item[0].casefold(), 2))
+    for lang, path in tracks:
+        if path.is_file() and path.stat().st_size:
+            print(f"Rendering subtitles ({lang}): {path}", flush=True)
+            return path
+    requested = f" for {language}" if language is not None else ""
+    raise ValueError(f"No usable Spotify subtitles{requested}. Original video kept at {target}")
+
+
+def save_subtitles(manifest, target):
+    tracks = subtitle_tracks(manifest, target)
+    if not tracks:
         print("No subtitles listed by Spotify.", file=sys.stderr)
         return False
-    complete = True
-    for lang in languages:
-        if not isinstance(lang, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", lang):
-            complete = False
-            continue
-        suffix = ".srt" if len(languages) == 1 else f".{lang}.srt"
-        output = target.with_suffix(suffix)
+    complete = len(tracks) == len(manifest["subtitle_language_codes"])
+    for lang, output in tracks:
         if output.exists():
             print(f"Keeping existing file: {output}")
             continue
@@ -145,7 +165,14 @@ def save_subtitles(manifest, target):
     return complete
 
 
+def validate_style_args(parser, args):
+    if not args.sub_style and any(v is not None for v in (args.sub_lang, args.sub_font, args.sub_y)):
+        parser.error("--sub-lang, --sub-font and --sub-y require --sub-style")
+
+
 def main():
+    from style_subs import add_style_args, dependencies, render
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
     parser.add_argument("-o", "--output", type=Path)
@@ -153,16 +180,24 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--subs-only", action="store_true", help="Save subtitles without downloading video")
     mode.add_argument("--no-subs", action="store_true", help="Skip subtitles")
+    add_style_args(parser)
     args = parser.parse_args()
+    validate_style_args(parser, args)
+    if args.sub_style and (args.subs_only or args.no_subs):
+        parser.error("--sub-style cannot be used with --subs-only or --no-subs")
     if not shutil.which("ffmpeg"):
         parser.error("Install FFmpeg and add it to PATH")
     if not 1 <= args.workers <= 16:
         parser.error("Choose 1 to 16 workers")
+    if args.sub_style:
+        dependencies(args.sub_font)
     episode, title, manifest, content = episode_info(args.url)
     print(title, flush=True)
     target = args.output or Path(f"{episode}.mp4")
     if target.suffix.lower() != ".mp4" or (target.exists() and not args.subs_only):
         parser.error("Choose a new .mp4 output path")
+    if args.sub_style and target.with_suffix(f".{args.sub_style}.mp4").exists():
+        parser.error("Styled output already exists. Choose a new output name.")
     target.parent.mkdir(parents=True, exist_ok=True)
     if args.subs_only:
         if not save_subtitles(manifest, target):
@@ -184,6 +219,10 @@ def main():
     print(target.resolve())
     if not args.no_subs:
         save_subtitles(manifest, target)
+    if args.sub_style:
+        srt = select_subtitle(manifest, target, args.sub_lang)
+        styled = render(target, srt, style=args.sub_style, font=args.sub_font, y=args.sub_y)
+        print(f"Styled video: {styled.resolve()}")
 
 
 if __name__ == "__main__":

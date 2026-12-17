@@ -15,7 +15,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from download import episode_info, fetch
+from download import episode_info, fetch, validate_style_args
 
 SHOWS = {
     "The Goop Guide": "1PyphXayU14C9VmJfdIt9M",
@@ -101,12 +101,17 @@ def run():
     path = args.output
     data = json.loads(path.read_text("utf8")) if path.exists() else {}
     if args.download:
+        flags = []
+        for flag in ("sub_style", "sub_lang", "sub_font", "sub_y"):
+            value = getattr(args, flag)
+            if value is not None:
+                flags.extend(["--" + flag.replace("_", "-"), str(value)])
         for code in args.download:
             if code not in data or not re.fullmatch(r"[a-zA-Z0-9]{22}", code):
                 raise SystemExit("Select an episode ID from the scan results")
         for code in args.download:
             subprocess.run([sys.executable, Path(__file__).with_name("download.py"),
-                            BASE + code], check=True)
+                            BASE + code, *flags], check=True)
         return
     shows = SHOWS
     if args.show:
@@ -169,6 +174,8 @@ def run():
 
 
 if __name__ == "__main__":
+    from style_subs import add_style_args
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--show", action="append", help="Spotify show URL, repeatable")
     parser.add_argument("--limit", type=int, default=10, choices=range(1, 51))
@@ -177,7 +184,11 @@ if __name__ == "__main__":
     mode.add_argument("--daily", action="store_true")
     mode.add_argument("--download", nargs="+", metavar="EPISODE_ID")
     parser.add_argument("--output", type=Path, default=Path("episodes.json"))
+    add_style_args(parser)
     args = parser.parse_args()
+    validate_style_args(parser, args)
+    if args.sub_style and not args.download:
+        parser.error("--sub-style requires --download")
     if args.output.suffix != ".json":
         parser.error("Use a .json path")
     while True:
