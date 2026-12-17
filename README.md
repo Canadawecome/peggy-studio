@@ -53,6 +53,65 @@ phụ đề, dùng `--subs-only` và truyền đường dẫn video vào `-o` nh
 Dùng `--no-subs` để chỉ tải video. Công cụ giữ ngôn ngữ gốc, không tự dịch.
 Nếu không có phụ đề, chế độ `--subs-only` trả về mã lỗi 1.
 
+## Peggy · chia cụm và căn từng từ tự động
+
+Dùng `--sub-style peggy` để chia lời thoại thành cụm ngắn, hiện từng từ theo
+tiếng nói và tự chọn màu, hiệu ứng, một dòng hoặc hai dòng. Công cụ chạy cục bộ
+trên CPU. Cần Python 3.10 trở lên, FFmpeg và các thư viện tùy chọn sau.
+
+```sh
+python -m pip install -r requirements.txt -r requirements-peggy.txt
+python style_subs.py episode.mp4 --sub-style peggy --duration 20 -o preview.mp4
+```
+
+Thay `episode.mp4` bằng video sạch. Nếu đã có chữ gắn vào hình, hãy dùng bản
+trước khi thêm chữ. Lần nhận giọng đầu tiên có thể tải mô hình Whisper Base
+từ Hugging Face. Video và tiếng nói được xử lý trên máy. Không cần khóa API.
+
+**Tải kèm phụ đề động hoặc xử lý video có sẵn**
+
+```sh
+python download.py "https://open.spotify.com/episode/5oZgmAwoPSSsKyChhE6lGP" -o episode.mp4 --sub-style peggy
+python scan.py --download 5oZgmAwoPSSsKyChhE6lGP --sub-style peggy
+python style_subs.py episode.mp4 --srt episode.en-us.srt --sub-style peggy --speech-lang en --sub-model small -o take2.mp4
+```
+
+- Lệnh tải giữ MP4 và SRT gốc. Lệnh hàng loạt dùng mã tập có trong
+  `episodes.json`. Khi không có bản Spotify và bạn không bắt buộc
+  `--sub-lang`, Peggy có thể tự chép lời từ âm thanh.
+- Lệnh cục bộ tìm tệp `episode.srt` cạnh `episode.mp4`. Dùng `--srt` để chọn
+  tệp khác. Bỏ `--duration` để dựng đến hết tập. Khi cắt thử bằng `--start`
+  và `--duration`, SRT vẫn tính theo giây trên video gốc.
+- `--sub-lang` chọn ngôn ngữ **bản SRT của Spotify**. `--speech-lang` chỉ
+  ngôn ngữ **người nói** như `en` hoặc `vi`. Mặc định Whisper tự nhận diện.
+  Công cụ không dịch. Với SRT đã dịch, nên chọn `--sub-timing srt`.
+
+| Chế độ căn nhịp | Cách chạy |
+| --- | --- |
+| `--sub-timing auto` (mặc định) | Dùng Whisper để lấy mốc từng từ. Giữ cách viết trong SRT khi có. Nếu không nhận giọng được, dùng mốc ước lượng từ SRT và báo kết quả. |
+| `--sub-timing speech` | Yêu cầu nhận giọng thành công. Khi có SRT, phải khớp ít nhất một từ. Những từ chưa khớp vẫn được đánh dấu ước lượng. |
+| `--sub-timing srt` | Chỉ dùng thời gian trong SRT, chia theo độ dài từ và dấu câu. Không tải mô hình. Chỉ cần `requirements-subs.txt` cho lệnh cục bộ. |
+
+**Màu và chuyển động.** Bộ chia xét khoảng nghỉ, dấu câu, tốc độ nói và
+độ dài dòng. Quy tắc Anh và Việt nhận biết một số câu hỏi, phủ định,
+câu cảm thán, ý đối lập và cụm lặp lại. Ví dụ, hai vế đối lập có thể nằm
+trên hai dòng khác màu. Có bốn hiệu ứng gồm chữ trượt nhẹ, quét sáng,
+nhấn mạnh và viền sáng có tia. Từ khóa có thể gây nhầm khi nói mỉa hoặc
+dùng tên riêng. Nên xem thử đoạn có nhiều người nói cùng lúc.
+
+**Phông và vị trí.** Dùng `--sub-font "path/to/font.otf"` hoặc đặt bản
+Bestoom Bold bạn có quyền sử dụng tại `fonts/Bestoom Bold.otf` cạnh script.
+Kho không kèm phông. Nếu thiếu, chương trình dùng phông đậm trên hệ thống.
+Mặc định tâm phụ đề ở 58% chiều cao khung, điều chỉnh bằng `--sub-y 0.62`.
+
+**Đầu ra.** Với `episode.mp4`, bạn nhận `episode.peggy.mp4` và
+`episode.peggy.json`. Khi dùng `-o take2.mp4`, tên tệp kèm là `take2.json`.
+Tệp JSON chứa lời thoại, các mốc theo giây nguồn, màu, lý do chọn hiệu ứng,
+vị trí và số từ theo từng loại mốc. `speech` là lời do Whisper nhận dạng,
+`aligned` là từ trong SRT khớp với tiếng nói, `estimated` là mốc nội suy.
+Mô hình có thể bỏ sót từ hoặc nghe nhầm tên. Công cụ kiểm tra lại một số
+khoảng trống dài còn giọng nói. Giữ tệp JSON riêng nếu lời thoại nhạy cảm.
+
 ## Zyphx · phụ đề động
 
 Để thử nhanh trên một video đã có sẵn, đặt `episode.mp4` và `episode.srt`
@@ -81,7 +140,7 @@ python scan.py --download 5oZgmAwoPSSsKyChhE6lGP --sub-style zyphx-gold
 Lệnh quét cần mã tập có trong `episodes.json`. Khi có nhiều ngôn ngữ, công
 cụ ưu tiên `en`, rồi `en-US`, rồi đến bản SRT có nội dung tiếp theo trong
 danh sách Spotify. Để chỉ dùng một ngôn ngữ, thêm `--sub-lang vi` hoặc mã
-có sẵn của tập. Khi thiếu phụ đề, công cụ báo lỗi và giữ video vừa tải.
+có sẵn của tập. Khi thiếu phụ đề, ba kiểu Zyphx báo lỗi và giữ video vừa tải.
 Không kết hợp `--sub-style` với `--subs-only` hay `--no-subs`.
 
 **Dựng lại từ SRT** bằng `style_subs.py` để đổi kiểu mà không tải lại phim.

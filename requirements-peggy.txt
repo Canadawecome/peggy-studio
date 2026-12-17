@@ -1,0 +1,3 @@
+# Optional automatic word timing. Run in an isolated Python environment.
+-r requirements-subs.txt
+faster-whisper>=1.2.1,<2

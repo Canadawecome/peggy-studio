@@ -1,15 +1,19 @@
 """Burn Zyphx Studio captions into a separate MP4, locally or after download."""
 import argparse
+from collections import Counter
+import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 STYLES = {"zyphx": "dialogue", "zyphx-gold": "gold", "zyphx-title": "title"}
+PEGGY = "peggy"
 
 
 def dependencies(font=None):
@@ -34,12 +38,64 @@ def position(value):
 
 
 def add_style_args(parser, *, local=False):
-    parser.add_argument("--sub-style", choices=STYLES, default="zyphx" if local else None,
+    parser.add_argument("--sub-style", choices=(*STYLES, PEGGY), default="zyphx" if local else None,
                         help="Burn captions into a separate MP4")
     if not local:
         parser.add_argument("--sub-lang", help="Spotify caption language code, e.g. en-US")
     parser.add_argument("--sub-font", type=Path, help="Local bold TTF/OTF font file")
     parser.add_argument("--sub-y", type=position, help="Caption centre as fraction from the top")
+    parser.add_argument("--sub-timing", choices=("auto", "speech", "srt"),
+                        help="Peggy word timing: auto, require speech, or estimate from SRT")
+    parser.add_argument("--sub-model", help="Peggy faster-whisper model name or local directory (base)")
+    parser.add_argument("--speech-lang", help="Spoken language for Peggy, e.g. en or vi (auto-detected by default)")
+
+
+def peggy_options(parser, args):
+    if args.sub_style != PEGGY:
+        if any(v is not None for v in (args.sub_timing, args.sub_model, args.speech_lang)):
+            parser.error("--sub-timing, --sub-model and --speech-lang require --sub-style peggy")
+        return {}
+    if args.sub_timing == "srt" and (args.speech_lang or args.sub_model):
+        parser.error("--sub-timing srt does not use a speech model or spoken language")
+    return dict(timing=args.sub_timing or "auto", model=args.sub_model or "base",
+                language=args.speech_lang)
+
+
+def peggy_plan(video, subtitles, *, start, duration, timing, model, language, y):
+    from peggy_plan import plan
+    from peggy_sync import align, transcribe
+    if timing not in ("auto", "srt", "speech"):
+        raise ValueError("Invalid Peggy timing mode")
+    if timing == "srt" and not subtitles:
+        raise ValueError("Peggy SRT timing needs a nonempty SRT file")
+    end = start + duration if duration is not None else math.inf
+    local = [c for c in subtitles if c["start"] < end and c["end"] > start]
+    heard = []
+    if timing != "srt":
+        try:
+            heard = transcribe(video, model=model, language=language, start=start, duration=duration)
+        except (ValueError, OSError) as exc:
+            if timing == "speech" or not local:
+                raise
+            print(f"Speech timing unavailable ({exc}). Estimating from SRT.", file=sys.stderr)
+    if timing == "speech" and not heard:
+        raise ValueError("No speech detected in the selected interval")
+    if subtitles:
+        words = align(local, heard)
+    else:
+        words = [dict(w, timing="speech") for w in heard]
+    # Only display words spoken inside the preview, even for a cut across an SRT cue.
+    words = [w for w in words if w["start"] < end and w["end"] > start]
+    cues = plan(words, y)
+    if not cues:
+        raise ValueError("No Peggy captions in the selected interval")
+    totals = Counter(w["timing"] for c in cues for w in c["words"])
+    if timing == "speech" and not (totals["aligned"] or totals["speech"]):
+        raise ValueError("No speech anchors matched the SRT. Check language and time offsets.")
+    print(f"Peggy: {len(cues)} phrases. Word timing: {dict(totals)}", flush=True)
+    return dict(version=1, style=PEGGY, clock="source seconds", start=start, duration=duration,
+                timing=timing, model=Path(model).name if heard else None,
+                word_counts=dict(totals), cues=cues)
 
 
 def phrases(words, seconds):
@@ -166,10 +222,15 @@ def _encode(av, titles, video, silent, cues, font, start, duration):
         return float((first - zero) * tb), count
 
 
-def render(video, srt, *, style="zyphx", font=None, y=None, output=None, start=0., duration=None):
+def render(video, srt=None, *, style="zyphx", font=None, y=None, output=None, start=0., duration=None,
+           timing="auto", model="base", language=None):
     """Style an existing video. The source and original SRT are never edited."""
-    video, srt = Path(video).resolve(strict=True), Path(srt).resolve(strict=True)
-    if style not in STYLES:
+    video = Path(video).resolve(strict=True)
+    if srt is not None:
+        srt = Path(srt).resolve(strict=True)
+    if style != PEGGY and srt is None:
+        raise ValueError("An SRT file is required for this style")
+    if style not in STYLES and style != PEGGY:
         raise ValueError("Unknown subtitle style")
     if not math.isfinite(start) or start < 0 or (duration is not None and
                                                (not math.isfinite(duration) or duration <= 0)):
@@ -182,15 +243,32 @@ def render(video, srt, *, style="zyphx", font=None, y=None, output=None, start=0
     av, cv2, titles = dependencies(font)
     cv2.setNumThreads(3)
     end = start + duration if duration is not None else math.inf
-    cues = [c for c in prepare(titles.parse_srt(srt), style, y)
-            if c["start"] < end and c["end"] > start]
+    subtitles = titles.parse_srt(srt) if srt else []
+    if srt and not subtitles:
+        raise ValueError("Empty subtitle file")
+    if style == PEGGY:
+        from peggy_titles import PeggyTitles
+        painter = PeggyTitles
+        if not font:
+            default_font = Path(__file__).resolve().parent / "fonts" / "Bestoom Bold.otf"
+            if default_font.is_file():
+                font = default_font
+        sidecar = target.with_suffix(".json")
+        if sidecar.exists():
+            raise ValueError(f"Caption plan already exists: {sidecar}")
+        plan = peggy_plan(video, subtitles, start=start, duration=duration, timing=timing,
+                           model=model, language=language, y=y)
+        cues = plan["cues"]
+    else:
+        painter = titles.Titles
+        cues = [c for c in prepare(subtitles, style, y) if c["start"] < end and c["end"] > start]
     if not cues:
         raise ValueError("No captions in selected interval")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         silent = Path(tmp) / "picture.mp4"
         ready = Path(tmp) / "styled.mp4"
-        offset, frames = _encode(av, titles.Titles, video, silent, cues, font, start, duration)
+        offset, frames = _encode(av, painter, video, silent, cues, font, start, duration)
         cmd = ["ffmpeg", "-v", "error", "-nostdin", "-n", "-xerror", "-i", str(silent)]
         if offset:
             cmd.extend(["-ss", str(offset)])
@@ -212,6 +290,11 @@ def render(video, srt, *, style="zyphx", font=None, y=None, output=None, start=0
             ready.rename(target)
         else:
             os.link(ready, target)
+        if style == PEGGY:
+            plan["first_frame"] = offset
+            with sidecar.open("x", encoding="utf8") as stream:
+                json.dump(plan, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            print(f"Peggy plan: {sidecar}")
     return target
 
 
@@ -224,10 +307,14 @@ def main():
     parser.add_argument("--duration", type=float, help="Preview length in seconds")
     add_style_args(parser, local=True)
     args = parser.parse_args()
+    options = peggy_options(parser, args)
+    srt = args.srt or args.video.with_suffix(".srt")
+    if args.sub_style == PEGGY and not args.srt and not srt.is_file():
+        srt = None
     try:
-        print(render(args.video, args.srt or args.video.with_suffix(".srt"),
+        print(render(args.video, srt,
                      style=args.sub_style, font=args.sub_font, y=args.sub_y, output=args.output,
-                     start=args.start, duration=args.duration))
+                     start=args.start, duration=args.duration, **options))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Caption error: {exc}\n")
 

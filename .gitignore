@@ -6,6 +6,10 @@ __pycache__/
 .env
 cookies*.txt
 *.srt
+*.peggy.json
+fonts/
+*.otf
+*.ttf
 *.xlsx
 episodes.json
 episodes.tmp

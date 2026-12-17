@@ -102,7 +102,8 @@ def run():
     data = json.loads(path.read_text("utf8")) if path.exists() else {}
     if args.download:
         flags = []
-        for flag in ("sub_style", "sub_lang", "sub_font", "sub_y"):
+        for flag in ("sub_style", "sub_lang", "sub_font", "sub_y",
+                     "sub_timing", "sub_model", "speech_lang"):
             value = getattr(args, flag)
             if value is not None:
                 flags.extend(["--" + flag.replace("_", "-"), str(value)])

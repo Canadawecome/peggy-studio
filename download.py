@@ -166,8 +166,11 @@ def save_subtitles(manifest, target):
 
 
 def validate_style_args(parser, args):
+    from style_subs import peggy_options
+    options = peggy_options(parser, args)
     if not args.sub_style and any(v is not None for v in (args.sub_lang, args.sub_font, args.sub_y)):
         parser.error("--sub-lang, --sub-font and --sub-y require --sub-style")
+    return options
 
 
 def main():
@@ -182,7 +185,7 @@ def main():
     mode.add_argument("--no-subs", action="store_true", help="Skip subtitles")
     add_style_args(parser)
     args = parser.parse_args()
-    validate_style_args(parser, args)
+    options = validate_style_args(parser, args)
     if args.sub_style and (args.subs_only or args.no_subs):
         parser.error("--sub-style cannot be used with --subs-only or --no-subs")
     if not shutil.which("ffmpeg"):
@@ -198,6 +201,8 @@ def main():
         parser.error("Choose a new .mp4 output path")
     if args.sub_style and target.with_suffix(f".{args.sub_style}.mp4").exists():
         parser.error("Styled output already exists. Choose a new output name.")
+    if options and target.with_suffix(".peggy.json").exists():
+        parser.error("Peggy plan already exists. Choose a new output name.")
     target.parent.mkdir(parents=True, exist_ok=True)
     if args.subs_only:
         if not save_subtitles(manifest, target):
@@ -220,8 +225,14 @@ def main():
     if not args.no_subs:
         save_subtitles(manifest, target)
     if args.sub_style:
-        srt = select_subtitle(manifest, target, args.sub_lang)
-        styled = render(target, srt, style=args.sub_style, font=args.sub_font, y=args.sub_y)
+        try:
+            srt = select_subtitle(manifest, target, args.sub_lang)
+        except ValueError:
+            if not options or args.sub_lang or args.sub_timing == "srt":
+                raise
+            print("No Spotify subtitles. Peggy will transcribe the original audio.")
+            srt = None
+        styled = render(target, srt, style=args.sub_style, font=args.sub_font, y=args.sub_y, **options)
         print(f"Styled video: {styled.resolve()}")
 
 
