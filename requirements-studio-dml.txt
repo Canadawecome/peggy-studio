@@ -1,0 +1,3 @@
+# Optional Windows DirectML environment for pre-timed SRT / Peggy JSON.
+-r requirements-subs.txt
+onnxruntime-directml>=1.19,<2

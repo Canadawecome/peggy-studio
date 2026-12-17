@@ -1,4 +1,85 @@
-# spotify-podcast-video
+# Peggy Studio
+
+Dựng video dọc hoặc ngang từ tệp SDR có sẵn. Studio phục hồi chi tiết bằng SPAN 2×,
+theo dõi vùng mắt bằng YuNet, chỉnh màu và đẩy máy nhẹ theo câu nhấn. Phụ đề
+Peggy được vẽ theo từng từ sau bước đổi kích thước, có bóng, ánh màu và viền sáng.
+
+Dự án tách từ [spotify-podcast-video](https://github.com/Canadawecome/spotify-podcast-video/tree/3139673b1e17a3520eb463e883d99f6e5557e176).
+Các lệnh tải và quét cũ vẫn hoạt động độc lập. Dùng `studio.py` cho bước dựng mới.
+
+## Dựng thử trên Windows
+
+Cài Python 3.12 và FFmpeg trong PATH. Chạy trong PowerShell với tệp video sạch
+chưa có chữ. Mỗi lần xuất cần một tên MP4 mới.
+
+```powershell
+git clone https://github.com/Canadawecome/peggy-studio.git
+cd peggy-studio
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-studio.txt
+.\.venv\Scripts\python.exe studio.py clip.mp4 --size 1080p --duration 8 --no-ai -o preview.mp4
+```
+
+Lệnh trên thử nhanh màu, chuyển động và chữ. Nếu có `clip.srt`, Studio dùng nội dung
+đó. Nếu thiếu, faster-whisper tự chép lời. Lần đầu có thể cần tải mô hình giọng nói.
+Thêm `--timing srt` để ước lượng nhịp từ SRT và bỏ qua nhận giọng.
+
+### Xuất 4K
+
+```powershell
+.\.venv\Scripts\python.exe studio.py clip.mp4 --size 4k --srt clip.srt -o final.mp4
+```
+
+Nếu chưa có SRT, bỏ `--srt clip.srt`. Studio lưu `final.mp4` cùng `final.json`.
+Tệp JSON chứa lời thoại, mốc từng từ, hiệu ứng, màu và thông tin lần dựng.
+Chỉnh `cues` trong bản sao rồi dùng `--plan` để dựng lại trên cùng video.
+Các mốc trong JSON tính từ đầu nguồn. JSON của bản xem thử chỉ có lời của đoạn đã chọn.
+
+| Tùy chọn | Khi nào dùng |
+|---|---|
+| `--size 4k` | Mặc định cạnh dài 3840 px. Khung 9∶16 ra 2160 × 3840, khung 16∶9 ra 3840 × 2160. |
+| `--size 1080p` hoặc `--size source` | Xuất cạnh dài 1920 px hoặc giữ kích thước nguồn. |
+| `--start 10 --duration 5` | Xem thử 5 giây bắt đầu tại giây 10. |
+| `--no-subs` | Chỉ xử lý hình và giữ tiếng. Không có nhịp chữ để kích hoạt zoom. |
+| `--no-ai` | Bỏ SPAN và YuNet. Phần chép lời vẫn chạy nếu cần. |
+| `--max-zoom 1` | Giữ nguyên bố cục. Mặc định zoom tối đa 1,09× theo các hiệu ứng chữ. |
+| `--font "fonts/Bestoom Bold.otf"` | Dùng phông cục bộ mà bạn có quyền sử dụng. |
+| `--tile 256` | Giảm kích thước mỗi vùng SPAN khi thiếu bộ nhớ. |
+| `--plan final.json` | Dùng lại phụ đề đã kiểm tra thay cho nhận giọng. |
+
+### Tăng tốc SPAN trên Windows
+
+CPU có thể mất nhiều giây mỗi khung 4K. Dùng môi trường DirectML riêng
+để tránh cài hai gói ONNX Runtime trùng nhau. Ví dụ dưới dùng SRT có sẵn.
+
+```powershell
+python -m venv .venv-dml
+.\.venv-dml\Scripts\python.exe -m pip install -r requirements-studio-dml.txt
+.\.venv-dml\Scripts\python.exe studio.py clip.mp4 --provider dml --timing srt --srt clip.srt --duration 5 -o gpu-test.mp4
+```
+
+Môi trường DirectML nhận cả `--plan final.json` thay cho `--timing srt --srt clip.srt`.
+Khi cần chép lời tự động cho cả video, chạy bản đầu bằng môi trường chính
+với `--no-ai --size source` rồi chuyển JSON sang lần dựng GPU. Chạy trên video gốc
+để tránh chồng phụ đề. Mã hóa hình dùng libx264. Bản đầy đủ sao chép âm thanh tương
+thích MP4, bản cắt ngắn mã hóa lại thành AAC.
+
+### Mô hình và giới hạn
+
+Studio chỉ tải trọng số khi cần, kiểm SHA-256 và lưu ở `~/.cache/peggy-studio`.
+Chạy `python studio_models.py` trong môi trường đã cài để tải trước hai mô hình hình ảnh.
+
+- [2xLiveActionV1 SPAN của jcj83429](https://github.com/jcj83429/upscaling/tree/main/2xLiveActionV1_SPAN) phục hồi độ sáng chi tiết. Màu lấy từ nguồn.
+- [YuNet của OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) xác định vùng mắt. Khi phát hiện nhiều mặt hoặc đường chia màn hình, Studio hạn chế zoom.
+
+Video giữ tỉ lệ nguồn, nhịp hình và thứ tự cảnh. Hãy xử lý xoay và chuyển HDR
+sang SDR trước khi chạy. Nguồn có cạnh dài trên 1920 px dùng chi tiết sẵn có,
+bỏ qua SPAN. Chi tiết do AI ước lượng có thể thay đổi khi tóc, râu hoặc mắt chuyển
+động. Lệnh này tự chọn nhịp từ phụ đề, không chứa mốc dựng tay hay video mẫu riêng.
+
+Kiểm thử bằng `python -m unittest discover -s tests -v` trong môi trường chính.
+
+## Spotify downloader
 
 Save a public Spotify video podcast as an MP4 with Python and FFmpeg.
 The script selects the highest-resolution H.264 video and highest-bitrate
@@ -9,8 +90,8 @@ AAC audio available, then merges them without re-encoding.
 Install Python 3.10+ and FFmpeg. Check that `ffmpeg -version` works in your terminal.
 
 ```sh
-git clone https://github.com/Canadawecome/spotify-podcast-video.git
-cd spotify-podcast-video
+git clone https://github.com/Canadawecome/peggy-studio.git
+cd peggy-studio
 python -m pip install -r requirements.txt
 python download.py "https://open.spotify.com/episode/5oZgmAwoPSSsKyChhE6lGP" -o episode.mp4
 ```

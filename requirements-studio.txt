@@ -1,0 +1,2 @@
+-r requirements-peggy.txt
+onnxruntime>=1.19,<2

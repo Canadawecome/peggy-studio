@@ -155,7 +155,7 @@ def prepare(cues, style="zyphx", y=None):
             yield part
 
 
-def _encode(av, titles, video, silent, cues, font, start, duration):
+def _encode(av, titles, video, silent, cues, font, start, duration, studio=None):
     """Preserve decoded timestamps, including variable frame intervals."""
     with av.open(str(video)) as src:
         track = next((s for s in src.streams.video
@@ -168,7 +168,8 @@ def _encode(av, titles, video, silent, cues, font, start, duration):
             raise ValueError("Use a video with even dimensions of at least 64 pixels")
         if ctx.color_trc in (16, 18) or ctx.color_primaries == 9:
             raise ValueError("Convert HDR to SDR before styling")
-        painter = titles(w, h, cues, font)
+        size = studio.prepare(w, h, cues) if studio else (w, h)
+        painter = titles(*size, cues, font) if cues else None
         rate = track.base_rate or track.average_rate
         tb = track.time_base
         zero = track.start_time or 0
@@ -180,14 +181,16 @@ def _encode(av, titles, video, silent, cues, font, start, duration):
         with av.open(str(silent), "w") as dst:
             output = dst.add_stream("libx264", rate=rate)
             enc = output.codec_context
-            enc.width, enc.height, enc.pix_fmt = w, h, "yuv420p"
+            enc.width, enc.height = size
+            enc.pix_fmt = "yuv420p"
             enc.time_base = tb
             enc.thread_count = 6
             enc.options = {"crf": "16", "preset": "veryfast"}
             if track.sample_aspect_ratio:
                 enc.sample_aspect_ratio = track.sample_aspect_ratio
             matrix = ctx.colorspace if ctx.colorspace in (1, 5, 6) else (1 if h >= 720 else 5)
-            enc.colorspace, enc.color_trc, enc.color_primaries = matrix, ctx.color_trc, ctx.color_primaries
+            output_matrix = 1 if studio else matrix
+            enc.colorspace, enc.color_trc, enc.color_primaries = output_matrix, ctx.color_trc, ctx.color_primaries
             enc.color_range = 1
             for frame in src.decode(track):
                 if frame.pts is None:
@@ -204,18 +207,22 @@ def _encode(av, titles, video, silent, cues, font, start, duration):
                 if (frame.width, frame.height) != (w, h):
                     raise ValueError("Video dimensions changed mid-stream")
                 pixels = frame.to_ndarray(format="bgr24", src_colorspace=matrix)
-                stamped = painter.draw(pixels, t)
+                if studio:
+                    pixels = studio.draw(pixels, t)
+                stamped = painter.draw(pixels, t) if painter else pixels
                 new = av.VideoFrame.from_ndarray(stamped, format="bgr24").reformat(
-                    format="yuv420p", dst_colorspace=matrix)
+                    format="yuv420p", dst_colorspace=output_matrix)
                 new.pts, new.time_base = frame.pts - first, tb
                 for packet in output.encode(new):
                     dst.mux(packet)
                 count += 1
-                if count % 900 == 0:
+                if studio and (count == 1 or count % 25 == 0):
+                    print(f"Studio {t:.2f}s · {count} frames", flush=True)
+                elif count % 900 == 0:
                     print(f"Captions {t:.1f}s · {count} frames", flush=True)
             if not count:
                 raise ValueError("No video in selected interval")
-            if not any(c["start"] <= t and c["end"] > float((first - zero) * tb) for c in cues):
+            if cues and not any(c["start"] <= t and c["end"] > float((first - zero) * tb) for c in cues):
                 raise ValueError("No captions in selected interval")
             for packet in output.encode():
                 dst.mux(packet)
@@ -223,7 +230,7 @@ def _encode(av, titles, video, silent, cues, font, start, duration):
 
 
 def render(video, srt=None, *, style="zyphx", font=None, y=None, output=None, start=0., duration=None,
-           timing="auto", model="base", language=None):
+           timing="auto", model="base", language=None, studio=None):
     """Style an existing video. The source and original SRT are never edited."""
     video = Path(video).resolve(strict=True)
     if srt is not None:
@@ -256,19 +263,21 @@ def render(video, srt=None, *, style="zyphx", font=None, y=None, output=None, st
         sidecar = target.with_suffix(".json")
         if sidecar.exists():
             raise ValueError(f"Caption plan already exists: {sidecar}")
-        plan = peggy_plan(video, subtitles, start=start, duration=duration, timing=timing,
-                           model=model, language=language, y=y)
+        plan = studio.captions() if studio else None
+        if plan is None:
+            plan = peggy_plan(video, subtitles, start=start, duration=duration, timing=timing,
+                              model=model, language=language, y=y)
         cues = plan["cues"]
     else:
         painter = titles.Titles
         cues = [c for c in prepare(subtitles, style, y) if c["start"] < end and c["end"] > start]
-    if not cues:
+    if not cues and not (studio and studio.no_subs):
         raise ValueError("No captions in selected interval")
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         silent = Path(tmp) / "picture.mp4"
         ready = Path(tmp) / "styled.mp4"
-        offset, frames = _encode(av, painter, video, silent, cues, font, start, duration)
+        offset, frames = _encode(av, painter, video, silent, cues, font, start, duration, studio)
         cmd = ["ffmpeg", "-v", "error", "-nostdin", "-n", "-xerror", "-i", str(silent)]
         if offset:
             cmd.extend(["-ss", str(offset)])
@@ -292,6 +301,8 @@ def render(video, srt=None, *, style="zyphx", font=None, y=None, output=None, st
             os.link(ready, target)
         if style == PEGGY:
             plan["first_frame"] = offset
+            if studio:
+                plan.update(start=start, duration=duration, studio=studio.report())
             with sidecar.open("x", encoding="utf8") as stream:
                 json.dump(plan, stream, ensure_ascii=False, indent=2, allow_nan=False)
             print(f"Peggy plan: {sidecar}")

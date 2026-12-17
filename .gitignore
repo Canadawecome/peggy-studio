@@ -13,3 +13,14 @@ fonts/
 *.xlsx
 episodes.json
 episodes.tmp
+*.studio-*.json
+*.onnx
+*.onnx.data
+*.mov
+*.mkv
+*.wav
+*.mp3
+*.webm
+renders/
+models/
+.venv-*/
